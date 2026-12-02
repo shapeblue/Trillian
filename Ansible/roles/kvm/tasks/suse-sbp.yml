@@ -119,6 +119,30 @@
   tags:
     - kvm
 
+# Guest CPU settings for the SAP HANA guests (SBP 4.2): host-passthrough with the rdtscp, invtsc and x2apic features.
+# The agent reads these from agent.properties; the feature list is space-separated.
+- name: Set the guest CPU mode and features in agent.properties (SBP 4.2)
+  lineinfile:
+    path: /etc/cloudstack/agent/agent.properties
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - { key: "guest.cpu.mode", value: "host-passthrough" }
+    - { key: "guest.cpu.features", value: "rdtscp invtsc x2apic" }
+  register: agent_guest_cpu
+  tags:
+    - kvm
+    - kvm-agent
+
+- name: Restart cloudstack-agent when the guest CPU settings changed (SBP 4.2)
+  service:
+    name: cloudstack-agent
+    state: restarted
+  when: agent_guest_cpu.changed
+  tags:
+    - kvm
+    - kvm-agent
+
 - name: Merge the SAP HANA kernel boot options into /etc/default/grub (SBP 3.4.5 and 3.4.6)
   shell: |
     python3 - <<'PY'
