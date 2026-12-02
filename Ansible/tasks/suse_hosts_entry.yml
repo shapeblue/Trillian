@@ -1,7 +1,7 @@
 ---
 
 # Add this SUSE host's FQDN and short name to /etc/hosts, so that `hostname` resolves locally
-# (the cloudstack-setup.sh check reports a warning otherwise). Only runs when the FQDN has a domain part.
+# (the cloudstack-setup-sles-sap.sh check reports a warning otherwise). Only runs when the FQDN has a domain part.
 
 - name: Get the FQDN of this host
   shell: hostname -f

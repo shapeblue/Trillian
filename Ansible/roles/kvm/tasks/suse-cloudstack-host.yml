@@ -1,6 +1,6 @@
 ---
 
-# KVM host settings for CloudStack on SUSE, from the kvm-host configure steps of cloudstack-setup.sh.
+# KVM host settings for CloudStack on SUSE, from the kvm-host configure steps of cloudstack-setup-sles-sap.sh.
 # Not covered here: firewalld (the script keeps it running, this role disables it on purpose),
 # and the SUSE Best Practices version checks (check-only in the script).
 

@@ -107,3 +107,8 @@
   shell: sed -i 's/INFO/DEBUG/g' /etc/cloudstack/agent/log4j-cloud.xml
   tags:
     - kvm
+
+- include_tasks: ./sles-sap-check.yml
+  when: ansible_distribution == 'SUSE'
+  tags:
+    - kvm
