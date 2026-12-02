@@ -33,8 +33,18 @@
   tags:
     - kvm
 
+# hwloc is not in the enabled SUSE repositories. Use the openSUSE Leap 15.6 packages when zypper cannot install it;
+# the libhwloc15 library must come from the same release, so both RPMs are installed together.
 - name: Install hwloc (SBP 3.1)
-  shell: "zypper install -y hwloc"
+  shell: |
+    rpm -q hwloc >/dev/null 2>&1 && exit 0
+    zypper install -y hwloc >/dev/null 2>&1 && exit 0
+    cd /tmp && wget -q "{{ libhwloc15_rpm_url }}" -O libhwloc15.rpm && wget -q "{{ hwloc_rpm_url }}" -O hwloc.rpm && zypper --non-interactive --no-gpg-checks install -y ./libhwloc15.rpm ./hwloc.rpm
+  args:
+    executable: /bin/bash
+  vars:
+    libhwloc15_rpm_url: https://download.opensuse.org/distribution/leap/15.6/repo/oss/x86_64/libhwloc15-2.10.0-150600.1.2.x86_64.rpm
+    hwloc_rpm_url: https://download.opensuse.org/distribution/leap/15.6/repo/oss/x86_64/hwloc-2.10.0-150600.1.2.x86_64.rpm
   ignore_errors: yes
   tags:
     - kvm
