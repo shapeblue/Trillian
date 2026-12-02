@@ -12,6 +12,8 @@
 #   ./cloudstack-setup.sh mgmt configure
 #   ./cloudstack-setup.sh kvm-host check
 #   ./cloudstack-setup.sh kvm-host configure
+#   ./cloudstack-setup.sh guest-vm check <libvirt-domain> [root@hypervisor:22]
+#   ./cloudstack-setup.sh guest-os check [root@guest:22]
 #
 # "check" never changes system state — it only reports PASS/WARN/FAIL.
 # "configure" is idempotent: safe to re-run, only changes what's not
@@ -105,15 +107,21 @@ log_fix()    { printf "%b[FIX ]%b  %s\n" "$C_YELLOW" "$C_RESET" "$1"; CHANGE_COU
 
 usage() {
     cat <<EOF
-Usage: ${SCRIPT_NAME} <mgmt|kvm-host> <check|configure> [local|root@ipaddress]
+Usage:
+  ${SCRIPT_NAME} <mgmt|kvm-host> <check|configure> [local|root@ipaddress[:port]]
+  ${SCRIPT_NAME} guest-vm check <libvirt-domain> [local|root@hypervisor[:port]]
+  ${SCRIPT_NAME} guest-os check [local|root@guest[:port]]
 
-  mgmt|kvm-host      which role to run checks/configuration for
+  mgmt|kvm-host      role to run checks/configuration for
+  guest-vm           check a guest VM's libvirt definition on its hypervisor (SBP section 4)
+  guest-os           check the guest OS inside a VM (SBP section 5)
   check              report-only, makes no changes
-  configure          idempotent apply of fixes, then re-checks
+  configure          idempotent apply of fixes, then re-checks (mgmt and kvm-host only)
   local              run on this machine (default if omitted)
   root@ipaddress     run over SSH against a remote host instead (typically
                      used with kvm-host, to configure a hypervisor from the
-                     management server or an admin workstation)
+                     management server or an admin workstation); a port may be
+                     given as root@ipaddress:port
 EOF
     exit 1
 }
@@ -150,28 +158,31 @@ close_remote_control() {
 }
 
 run_remote() {
-    local target="$1" role="$2" mode="$3"
+    local target="$1"; shift
+    local remote_args="$*"
+    local host="${target%%:*}" port="22"
+    if [[ "$target" == *:* ]]; then port="${target##*:}"; fi
     local remote_path="/tmp/cloudstack-setup.$$.sh"
 
-    log_info "Connecting to ${target} (you may be prompted for a password)..."
-    if ! ssh "${SSH_OPTS[@]}" "$target" true; then
-        echo "Could not establish SSH connection to ${target} (check credentials/key-based auth, connectivity, and that the user has root privileges)." >&2
-        close_remote_control "$target"
+    log_info "Connecting to ${host} port ${port} (you may be prompted for a password)..."
+    if ! ssh "${SSH_OPTS[@]}" -p "$port" "$host" true; then
+        echo "Could not establish SSH connection to ${host}:${port} (check credentials/key-based auth, connectivity, and that the user has root privileges)." >&2
+        close_remote_control "$host"
         exit 1
     fi
 
-    log_info "Copying script to ${target}:${remote_path}"
-    if ! scp -q "${SSH_OPTS[@]}" "$0" "${target}:${remote_path}"; then
-        echo "Failed to copy script to ${target}" >&2
-        close_remote_control "$target"
+    log_info "Copying script to ${host}:${remote_path}"
+    if ! scp -q -P "$port" "${SSH_OPTS[@]}" "$0" "${host}:${remote_path}"; then
+        echo "Failed to copy script to ${host}" >&2
+        close_remote_control "$host"
         exit 1
     fi
 
-    log_info "Running '${role} ${mode}' on ${target}"
-    ssh "${SSH_OPTS[@]}" -t "$target" \
-        "chmod +x '${remote_path}' && '${remote_path}' '${role}' '${mode}' local; rc=\$?; rm -f '${remote_path}'; exit \$rc"
+    log_info "Running '${remote_args}' on ${host}"
+    ssh "${SSH_OPTS[@]}" -p "$port" -t "$host" \
+        "chmod +x '${remote_path}' && '${remote_path}' ${remote_args} local; rc=\$?; rm -f '${remote_path}'; exit \$rc"
     local rc=$?
-    close_remote_control "$target"
+    close_remote_control "$host"
     exit $rc
 }
 
@@ -1322,16 +1333,338 @@ run_kvm_configure() {
 # Main
 # ---------------------------------------------------------------------------
 
-main() {
-    [[ $# -eq 2 || $# -eq 3 ]] || usage
-    local role="$1" mode="$2" target="${3:-local}"
+# ---------------------------------------------------------------------------
+# Guest VM checks: SUSE Best Practices for SAP HANA on KVM (SLES 15 SP7)
+#   guest-vm check <domain>  runs on the hypervisor and checks the libvirt domain XML (section 4)
+#   guest-os check           runs inside the guest and checks the OS settings (section 5)
+# "must" settings in the guide are reported as FAIL, recommendations as WARN.
+# ---------------------------------------------------------------------------
 
-    [[ "$role" == "mgmt" || "$role" == "kvm-host" ]] || usage
-    [[ "$mode" == "check" || "$mode" == "configure" ]] || usage
+guest_vm_xml_checks() {
+    # $1 = path to a libvirt domain XML. Prints one "STATUS|message" line per check.
+    python3 - "$1" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1]).getroot()
+PAGE_KIB = 1048576
+UNITS = {'KiB': 1, 'MiB': 1024, 'GiB': 1024 * 1024}
+results = []
+
+
+def ok(m):
+    results.append(('OK', m))
+
+
+def warn(m):
+    results.append(('WARN', m))
+
+
+def fail(m):
+    results.append(('FAIL', m))
+
+
+def to_kib(value, unit):
+    return int(value) * UNITS.get(unit or 'KiB', 1)
+
+
+def parse_cpus(spec):
+    cpus = set()
+    for part in spec.split(','):
+        part = part.strip()
+        if '-' in part:
+            a, b = part.split('-')
+            cpus.update(range(int(a), int(b) + 1))
+        elif part:
+            cpus.add(int(part))
+    return cpus
+
+
+# SBP 4.2: virtual CPU model
+cpu = root.find('cpu')
+if cpu is None:
+    fail('no <cpu> element in the domain XML')
+else:
+    if cpu.get('mode') == 'host-passthrough':
+        ok('cpu mode is host-passthrough')
+    else:
+        fail("cpu mode is '%s', SBP 4.2 requires host-passthrough" % cpu.get('mode'))
+    if cpu.get('check') == 'none':
+        ok("cpu check is 'none'")
+    else:
+        warn("cpu check is '%s', SBP 4.2 requires check='none'" % cpu.get('check'))
+    features = set(f.get('name') for f in cpu.findall('feature'))
+    for name in ('rdtscp', 'invtsc', 'x2apic'):
+        if name in features:
+            ok('cpu feature %s is present' % name)
+        else:
+            fail('cpu feature %s is missing (SBP 4.2)' % name)
+
+# SBP 4.3: memory and 1 GiB huge pages
+total = None
+mem_elem = root.find('memory')
+cur_elem = root.find('currentMemory')
+if mem_elem is None:
+    fail('no <memory> element in the domain XML')
+else:
+    total = to_kib(mem_elem.text, mem_elem.get('unit'))
+    if cur_elem is not None and to_kib(cur_elem.text, cur_elem.get('unit')) == total:
+        ok('currentMemory equals memory (no ballooning)')
+    else:
+        fail('currentMemory differs from memory; SBP 4.3 requires them to be equal')
+    if total % PAGE_KIB == 0:
+        ok('total guest memory is a whole number of 1 GiB pages')
+    else:
+        fail('total guest memory is not a whole number of 1 GiB pages (SBP 4.3)')
+
+page = root.find('memoryBacking/hugepages/page')
+if page is None:
+    fail('no memoryBacking/hugepages; SBP 4.3 requires 1 GiB huge pages for all guest memory')
+elif page.get('unit', 'KiB') == 'KiB' and int(page.get('size', '0')) == PAGE_KIB:
+    ok('guest memory is backed by 1 GiB huge pages')
+else:
+    fail('huge page size is %s %s, SBP 4.3 requires 1 GiB (1048576 KiB)' % (page.get('size'), page.get('unit')))
+
+if root.find('memoryBacking/nosharepages') is not None:
+    ok('nosharepages is set')
+else:
+    warn('nosharepages is not set (used in the SBP 4.3 example)')
+
+# SBP 4.4: vCPU count, vNUMA topology and strict NUMA memory binding
+vcpu_elem = root.find('vcpu')
+vcpus = int(vcpu_elem.text) if vcpu_elem is not None and vcpu_elem.text else 0
+if vcpu_elem is not None and vcpu_elem.get('placement') == 'static':
+    ok('vcpu placement is static')
+else:
+    warn('vcpu placement is not static (SBP 4.4 expects static, pinned vCPUs)')
+
+cells = root.findall('cpu/numa/cell')
+if not cells:
+    warn('no vNUMA cells in the cpu element; SBP 4.4 maps the host NUMA topology into the guest')
+else:
+    sizes = []
+    covered = set()
+    aligned = True
+    for cell in cells:
+        size = to_kib(cell.get('memory', '0'), cell.get('unit'))
+        sizes.append(size)
+        if size % PAGE_KIB != 0:
+            aligned = False
+        covered |= parse_cpus(cell.get('cpus', ''))
+    if aligned:
+        ok('each vNUMA cell has a whole number of 1 GiB pages')
+    else:
+        fail('a vNUMA cell does not have a whole number of 1 GiB pages (SBP 4.3)')
+    if len(set(sizes)) == 1:
+        ok('vNUMA cells are balanced')
+    else:
+        fail('vNUMA cells have different memory sizes; SBP 4.3 requires balanced cells')
+    if total is not None and sum(sizes) == total:
+        ok('vNUMA cells add up to the guest memory')
+    elif total is not None:
+        warn('vNUMA cells add up to %d KiB, guest memory is %d KiB' % (sum(sizes), total))
+    if vcpus and covered == set(range(vcpus)):
+        ok('vNUMA cells cover all %d vCPUs' % vcpus)
+    elif vcpus:
+        fail('vNUMA cells do not cover vCPUs 0-%d (SBP 4.4)' % (vcpus - 1))
+
+numatune = root.find('numatune/memory')
+if numatune is None:
+    fail('no <numatune> memory element; SBP 4.4 requires strict NUMA memory binding')
+elif numatune.get('mode') == 'strict':
+    ok('numatune memory mode is strict')
+else:
+    fail("numatune memory mode is '%s', SBP 4.4 requires strict" % numatune.get('mode'))
+
+pins = root.findall('cputune/vcpupin')
+if pins and vcpus and len(pins) == vcpus:
+    ok('all vCPUs are pinned to host CPUs')
+elif pins:
+    warn('%d of %d vCPUs are pinned (SBP 4.4)' % (len(pins), vcpus))
+else:
+    warn('no vCPU pinning (cputune/vcpupin); SBP 4.4 pins the vCPUs to host CPUs')
+
+# SBP 4.8: clocks and timers
+clock = root.find('clock')
+if clock is not None and clock.get('offset') == 'utc':
+    ok('clock offset is utc')
+else:
+    warn("clock offset is not 'utc' (SBP 4.8)")
+timers = {}
+if clock is not None:
+    timers = dict((t.get('name'), t) for t in clock.findall('timer'))
+expected = [('rtc', 'tickpolicy', 'catchup'), ('pit', 'tickpolicy', 'delay'), ('hpet', 'present', 'no')]
+for name, attr, value in expected:
+    timer = timers.get(name)
+    if timer is not None and timer.get(attr) == value:
+        ok('timer %s has %s=%s' % (name, attr, value))
+    else:
+        warn('timer %s should have %s=%s (SBP 4.8)' % (name, attr, value))
+
+# SBP 4.9: dedicated hint for pinned vCPUs
+hint = root.find('features/kvm/hint-dedicated')
+if hint is not None and hint.get('state') == 'on':
+    ok('kvm hint-dedicated is on')
+else:
+    warn('kvm hint-dedicated is not on (SBP 4.9)')
+
+for status, msg in results:
+    print('%s|%s' % (status, msg))
+PY
+}
+
+guest_vm_checks() {
+    local domain="$1"
+    if ! command -v virsh >/dev/null 2>&1; then
+        log_fail "virsh is not installed; run guest-vm checks on the hypervisor"
+        return
+    fi
+    if ! virsh dominfo "$domain" >/dev/null 2>&1; then
+        log_fail "libvirt domain '${domain}' not found on this host"
+        return
+    fi
+    local state
+    state="$(virsh domstate "$domain" 2>/dev/null)"
+    if [[ "$state" == "running" ]]; then
+        log_pass "domain ${domain} is running"
+    else
+        log_warn "domain ${domain} is '${state}'"
+    fi
+
+    local xml status msg
+    xml="$(mktemp)"
+    virsh dumpxml "$domain" > "$xml"
+    while IFS='|' read -r status msg; do
+        case "$status" in
+            OK)   log_pass "$msg" ;;
+            WARN) log_warn "$msg" ;;
+            FAIL) log_fail "$msg" ;;
+        esac
+    done < <(guest_vm_xml_checks "$xml")
+    rm -f "$xml"
+}
+
+guest_os_checks() {
+    local cmdline opt
+    cmdline=" $(cat /proc/cmdline) "
+
+    # SBP 5.2.1: kernel boot options
+    for opt in intremap=no_x2apic_optout intel_idle.max_cstate=0 processor.max_cstate=0 \
+               numa_balancing=disable mitigations=auto skew_tick=1; do
+        if [[ "$cmdline" == *" ${opt} "* ]]; then
+            log_pass "kernel boot option ${opt} is set"
+        else
+            log_fail "kernel boot option ${opt} is missing (SBP 5.2.1)"
+        fi
+    done
+
+    # SBP 5.2.2: host metrics
+    if pkg_installed vm-dump-metrics; then
+        log_pass "package vm-dump-metrics is installed"
+    else
+        log_warn "package vm-dump-metrics is not installed (SBP 5.2.2)"
+    fi
+
+    # SBP 5.2.3.1: irqbalance
+    if systemctl is-active --quiet irqbalance 2>/dev/null; then
+        log_warn "irqbalance is running; SBP 5.2.3.1 requires it disabled"
+    else
+        log_pass "irqbalance is not running (SBP 5.2.3.1)"
+    fi
+
+    # SBP 5.2.3.2: saptune
+    if pkg_installed saptune; then
+        log_pass "saptune is installed (SBP 5.2.3.2)"
+    else
+        log_warn "saptune is not installed (SBP 5.2.3.2)"
+    fi
+
+    # SBP 5.2.3.3: cpuidle-haltpoll
+    if lsmod | grep -q '^cpuidle_haltpoll'; then
+        local poll grow
+        poll="$(cat /sys/module/haltpoll/parameters/guest_halt_poll_ns 2>/dev/null)"
+        grow="$(cat /sys/module/haltpoll/parameters/guest_halt_poll_grow_start 2>/dev/null)"
+        if [[ "$poll" == "2400000" && "$grow" == "24000000" ]]; then
+            log_pass "cpuidle-haltpoll is loaded and configured (SBP 5.2.3.3)"
+        else
+            log_warn "cpuidle-haltpoll values are ${poll}/${grow}, SBP 5.2.3.3 expects 2400000/24000000"
+        fi
+    else
+        log_warn "cpuidle-haltpoll module is not loaded (SBP 5.2.3.3)"
+    fi
+
+    # SBP 5.2.3.4: clock source
+    local clk
+    clk="$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null)"
+    if [[ "$clk" == "kvm-clock" ]]; then
+        log_pass "clock source is kvm-clock (SBP 5.2.3.4)"
+    else
+        log_warn "clock source is '${clk}', SBP 5.2.3.4 requires kvm-clock"
+    fi
+
+    # SBP 5.2.3.5: KSM
+    if [[ -f /sys/kernel/mm/ksm/run ]]; then
+        if [[ "$(cat /sys/kernel/mm/ksm/run)" == "2" ]]; then
+            log_pass "KSM is disabled and unmerged (SBP 5.2.3.5)"
+        else
+            log_warn "KSM is enabled in the guest; SBP 5.2.3.5 requires it disabled"
+        fi
+    fi
+
+    # SBP 4.7 / 5.2.2: vhostmd device (256 blocks) must be readable by the guest
+    local vdev
+    vdev="$(awk '$3 == 256 {print $4; exit}' /proc/partitions)"
+    if [[ -z "$vdev" ]]; then
+        log_warn "no 256-block vhostmd device found in the guest (SBP 4.7)"
+    elif [[ -r "/dev/${vdev}" && "$(stat -c %A "/dev/${vdev}")" == *r ]]; then
+        log_pass "vhostmd device /dev/${vdev} is readable (SBP 4.7)"
+    else
+        log_warn "vhostmd device /dev/${vdev} is not world-readable (SBP 5.2.2)"
+    fi
+}
+
+run_guest_vm_checks() {
+    log_info "=== Guest VM checks for domain '$1' (SBP section 4) ==="
+    guest_vm_checks "$1"
+}
+
+run_guest_os_checks() {
+    log_info "=== Guest OS checks (SBP section 5) ==="
+    guest_os_checks
+}
+
+main() {
+    [[ $# -ge 2 ]] || usage
+    local role="$1" mode="$2"
+    local target="local" domain="" remote_args=""
+
+    case "$role" in
+        mgmt|kvm-host)
+            [[ $# -eq 2 || $# -eq 3 ]] || usage
+            [[ "$mode" == "check" || "$mode" == "configure" ]] || usage
+            target="${3:-local}"
+            remote_args="${role} ${mode}"
+            ;;
+        guest-vm)
+            [[ "$mode" == "check" ]] || usage
+            [[ $# -eq 3 || $# -eq 4 ]] || usage
+            domain="$3"
+            [[ "$domain" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "Invalid libvirt domain name '${domain}'" >&2; exit 1; }
+            target="${4:-local}"
+            remote_args="${role} ${mode} ${domain}"
+            ;;
+        guest-os)
+            [[ "$mode" == "check" ]] || usage
+            [[ $# -eq 2 || $# -eq 3 ]] || usage
+            target="${3:-local}"
+            remote_args="${role} ${mode}"
+            ;;
+        *) usage ;;
+    esac
 
     if is_remote_target "$target"; then
         validate_remote_target "$target"
-        run_remote "$target" "$role" "$mode"
+        run_remote "$target" "$remote_args"
     fi
 
     require_root
@@ -1352,6 +1685,8 @@ main() {
                 *) usage ;;
             esac
             ;;
+        guest-vm) run_guest_vm_checks "$domain" ;;
+        guest-os) run_guest_os_checks ;;
         *) usage ;;
     esac
 
