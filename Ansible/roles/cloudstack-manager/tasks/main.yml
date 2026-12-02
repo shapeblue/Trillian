@@ -95,3 +95,6 @@
   when: ("primary_cs_manager" in group_names)
 
 - include_tasks: ./preconfig_globalsettings.yml
+
+- include_tasks: ./sles-sap-check.yml
+  when: ansible_distribution == 'SUSE'

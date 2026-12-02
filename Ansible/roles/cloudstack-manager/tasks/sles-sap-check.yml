@@ -1,0 +1,20 @@
+---
+
+# Copy cloudstack-setup-sles-sap.sh to the SUSE management server and run its mgmt check once the management server is set up.
+# The check reports failures but does not fail the deployment.
+
+- name: Copy cloudstack-setup-sles-sap.sh to the management server
+  copy:
+    src: "{{ playbook_dir }}/files/cloudstack-setup-sles-sap.sh"
+    dest: /root/cloudstack-setup-sles-sap.sh
+    mode: "0755"
+
+- name: Run the management server check (cloudstack-setup-sles-sap.sh mgmt check)
+  shell: /root/cloudstack-setup-sles-sap.sh mgmt check
+  register: mgmt_check
+  changed_when: false
+  failed_when: false
+
+- name: Show the management server check result
+  debug:
+    var: mgmt_check.stdout_lines

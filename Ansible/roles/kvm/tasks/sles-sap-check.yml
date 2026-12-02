@@ -1,0 +1,26 @@
+---
+
+# Copy cloudstack-setup-sles-sap.sh to the SUSE KVM host and run its kvm-host check once the host is set up.
+# The check reports failures (for example the SAP HANA on KVM minimum versions) but does not fail the deployment.
+
+- name: Copy cloudstack-setup-sles-sap.sh to the KVM host
+  copy:
+    src: "{{ playbook_dir }}/files/cloudstack-setup-sles-sap.sh"
+    dest: /root/cloudstack-setup-sles-sap.sh
+    mode: "0755"
+  tags:
+    - kvm
+
+- name: Run the KVM host check (cloudstack-setup-sles-sap.sh kvm-host check)
+  shell: /root/cloudstack-setup-sles-sap.sh kvm-host check
+  register: kvm_host_check
+  changed_when: false
+  failed_when: false
+  tags:
+    - kvm
+
+- name: Show the KVM host check result
+  debug:
+    var: kvm_host_check.stdout_lines
+  tags:
+    - kvm

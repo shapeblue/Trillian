@@ -1,7 +1,7 @@
 ---
 
 # SUSE Best Practices - SAP HANA on KVM (SLES 15 SP7), section 3, applied to the KVM host.
-# Same settings as cloudstack-setup.sh (configure mode). The version checks of section 2.3 are
+# Same settings as cloudstack-setup-sles-sap.sh (configure mode). The version checks of section 2.3 are
 # check-only in that script and are not repeated here.
 # Off by default. Set kvm_sbp_tuning: true to apply this file. Set sbp_hugepages to override the hugepage count
 # (default: 92% of RAM in GiB, as in section 3.4.6).
