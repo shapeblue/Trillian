@@ -19,6 +19,11 @@
 - debug:
     msg: "SUSE Specific KVM host Build"
 
+# Gather the full facts first, so ansible_default_ipv4 is defined for the hosts-entry task below
+- name: Now Im connected, get facts
+  setup:
+  when: (not use_phys_hosts)
+
 - include_tasks: ../../../tasks/suse_hosts_entry.yml
 
 - name: Ensure selinux python bindings are installed (Ansible requirement)
@@ -68,10 +73,6 @@
 
 - name: wait for ssh
   local_action: wait_for port=22 host="{{ ansible_ssh_host }}" timeout={{ ssh_retries }} connect_timeout=5
-  when: (not use_phys_hosts)
-
-- name: Now Im connected, get facts
-  setup:
   when: (not use_phys_hosts)
 
 # Don't really need suse for phy hosts
