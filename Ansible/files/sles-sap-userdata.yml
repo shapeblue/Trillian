@@ -75,38 +75,74 @@ write_files:
     permissions: '0755'
     append: true
     content: |
+      #!/usr/bin/env bash
+      #
+      # Configure KVM guest for SAP HANA
+      #
 
-      # --- SUSE Best Practices SAP HANA on KVM, section 5.2.3.6: ---
-      # --- Implementing automatic configuration at boot time     ---
-      echo "SBP 5.2.3.3: Activating and configuring haltpoll"
       POLL_NS=2400000
       GROW_START=24000000
+
+      # disable irqbalance
+      systemctl disable --now irqbalance
+
       modprobe cpuidle-haltpoll
-      echo $POLL_NS > /sys/module/haltpoll/parameters/guest_halt_poll_ns 2>/dev/null
-      echo $GROW_START > /sys/module/haltpoll/parameters/guest_halt_poll_grow_start 2>/dev/null
+      echo $POLL_NS > /sys/module/haltpoll/parameters/guest_halt_poll_ns
+      echo $GROW_START > /sys/module/haltpoll/parameters/guest_halt_poll_grow_start
 
-      echo "SBP 5.2.3.4: Setting the clock source"
-      echo kvm-clock > /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null
+      # Set clocksource to tsc
+      echo kvm-clock > /sys/devices/system/clocksource/clocksource0/current_clocksource
 
-      echo "SBP 5.2.3.5: Disabling Kernel Same Page Merging"
-      echo 2 > /sys/kernel/mm/ksm/run 2>/dev/null
+      # disable Kernel Samepage Merging
+      echo 2 >/sys/kernel/mm/ksm/run
+      # 2: disable it, but make sure you also purify everything with fire!
 
-      echo "SBP 5.2.3.6 / 5.2.2: fixing vhostmd device permissions"
-      # the vhostmd device has exactly 256 blocks; find it via /proc/partitions
-      VHOSTMD_DEVICE=$(grep "   256 " /proc/partitions | awk '{print $4}')
+      # fix access to vhostmd device, so that SIDadm can read it
+      # see function setup_vhostmd_guest_device() in qacss-schwifty-common
+
+      # the vhostmd device has exactly 256 blocks, try to catch that from /proc/partitions
+      VHOSTMD_DEVICE=$(grep "   256 " /proc/partitions | awk '{print $4}' )
       if [ -n "$VHOSTMD_DEVICE" ]; then
         chmod o+r /dev/"$VHOSTMD_DEVICE"
+      else
+        echo "Missing vhostmd device, please check you XML file."
       fi
 
+  - path: /etc/tmpfiles.d/ksm-sbp.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      w /sys/kernel/mm/ksm/run - - - - 2
+
+  - path: /etc/systemd/system/sbp-boot-local.service
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=SAP HANA on KVM guest settings (SBP 5.2.3, runs /etc/init.d/boot.local)
+      After=local-fs.target systemd-modules-load.service
+      Wants=systemd-modules-load.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/etc/init.d/boot.local
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
 runcmd:
-  - echo "SBP 5.2.3.1: Disabling irqbalance"
+  - 'echo "SBP 5.2.3.1: Disabling irqbalance"'
   - systemctl disable --now irqbalance
 
-  - echo "SBP 5.2.3.2: Activating and configuring saptune"
+  - 'echo "SBP 5.2.3.2: Activating and configuring saptune"'
   - saptune solution apply HANA
   - saptune note apply 2684254
+  - 'echo "SBP 3.4.4 / 5.2.3.5: setting KSM to 2 (sapconf otherwise resets it to 0)"'
+  - sed -i 's/^KSM=0$/KSM=2/' /etc/sysconfig/sapconf
+  - systemctl restart sapconf
 
-  - echo "SBP 5.2.1: Customizing the Linux kernel parameters of the guest"
+  - 'echo "SBP 5.2.1: Customizing the Linux kernel parameters of the guest"'
   - |
     for p in intremap=no_x2apic_optout intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable mitigations=auto skew_tick=1; do
       key="${p%%=*}"
@@ -118,6 +154,7 @@ runcmd:
 
   - echo "Enabling boot.local and applying its settings once now (so this first boot benefits too, ahead of the reboot below)"
   - systemctl enable boot-local.service 2>/dev/null || true
+  - systemctl daemon-reload && systemctl enable sbp-boot-local.service
   - chmod +x /etc/init.d/boot.local
   - /etc/init.d/boot.local
 
