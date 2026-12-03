@@ -1,0 +1,129 @@
+#cloud-config
+#
+# cloud-init user-data for SAP HANA guest VMs on CloudStack/KVM.
+#
+# Implements section 5 "Installing the guest operating system" of the SUSE
+# Best Practices for SAP HANA on KVM (SLES 15 SP7) guide:
+# https://documentation.suse.com/sbp/sap-15/html/SBP-SLES4SAP-HANAonKVM-SLES15SP7/index.html
+#
+# Assumes the VM was deployed from a "SUSE Linux Enterprise Server for SAP
+# applications 15 SP7" template — section 5.1 ("Installing SLES for SAP
+# applications inside the guest") is about building that base image itself,
+# not something a post-boot user-data script can retroactively do, so it's
+# out of scope here.
+#
+# Sections covered, and where each lives below:
+#   5.2.1   Customizing the Linux kernel parameters of the guest  -> runcmd
+#   5.2.2   Enabling host monitoring (vm-dump-metrics)            -> packages
+#   5.2.3.1 Disabling irqbalance                                  -> runcmd
+#   5.2.3.2 Activating and configuring saptune                    -> write_files + runcmd
+#   5.2.3.3 Activating and configuring haltpoll                   -> write_files (boot.local)
+#   5.2.3.4 Setting the clock source                              -> write_files (boot.local)
+#   5.2.3.5 Disabling Kernel Same Page Merging                    -> write_files (boot.local)
+#   5.2.3.6 Implementing automatic configuration at boot time     -> write_files (boot.local)
+#
+# Section 5.3 (guest storage for SAP HANA volumes) is intentionally not
+# automated: the SBP guide itself gives no concrete commands there, only
+# "follow your storage vendor's layout recommendations, use LVM but not
+# nested LVM" — there's nothing generic to script.
+#
+# WHY /etc/init.d/boot.local INSTEAD OF cloud-init runcmd FOR 5.2.3.3-5.2.3.6:
+# haltpoll's sysfs parameters, the clocksource selection, and KSM's run
+# state are all runtime knobs that reset on every reboot — they are NOT
+# persisted by the kernel. cloud-init's runcmd/bootcmd only reliably fire
+# once per instance (runcmd) or depend on cloud-init still being enabled on
+# every subsequent boot (bootcmd) — a distro image that disables cloud-init
+# after first boot would silently stop re-applying these. boot.local is the
+# native SUSE mechanism guaranteed to run at the end of every boot
+# regardless of cloud-init's later state, mirroring the same after.local
+# pattern used for host-side SR-IOV persistence in cloudstack-setup.sh.
+#
+# The kernel boot parameters (5.2.1) require a reboot to take effect, so
+# this user-data ends with an automatic reboot (see "power_state" at the
+# bottom) — comment that block out if you'd rather reboot manually.
+
+package_update: false
+
+packages:
+  - vm-dump-metrics   # 5.2.2: reads hypervisor metrics via the vhostmd device
+  - saptune           # 5.2.3.2: should already be on SLES4SAP images, listed defensively
+
+write_files:
+  # 5.2.3.2: saptune override for SAP Note 2684254 (CPU force_latency),
+  # applied by "saptune note apply 2684254" in runcmd below.
+  - path: /etc/saptune/override/2684254
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [cpu]
+      force_latency=5
+
+  # 5.2.3.3: makes sure cpuidle-haltpoll loads automatically at every boot
+  # (belt-and-suspenders alongside the explicit modprobe in boot.local).
+  - path: /etc/modules-load.d/haltpoll.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      cpuidle-haltpoll
+
+  # 5.2.3.3 - 5.2.3.6: re-applied at the end of every boot via the native
+  # SUSE boot.local mechanism, since these are non-persistent runtime
+  # settings (see the WHY note above). Appended, not overwritten, in case
+  # boot.local already has content from elsewhere.
+  - path: /etc/init.d/boot.local
+    owner: root:root
+    permissions: '0755'
+    append: true
+    content: |
+
+      # --- SUSE Best Practices SAP HANA on KVM, section 5.2.3.6: ---
+      # --- Implementing automatic configuration at boot time     ---
+      echo "SBP 5.2.3.3: Activating and configuring haltpoll"
+      POLL_NS=2400000
+      GROW_START=24000000
+      modprobe cpuidle-haltpoll
+      echo $POLL_NS > /sys/module/haltpoll/parameters/guest_halt_poll_ns 2>/dev/null
+      echo $GROW_START > /sys/module/haltpoll/parameters/guest_halt_poll_grow_start 2>/dev/null
+
+      echo "SBP 5.2.3.4: Setting the clock source"
+      echo kvm-clock > /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null
+
+      echo "SBP 5.2.3.5: Disabling Kernel Same Page Merging"
+      echo 2 > /sys/kernel/mm/ksm/run 2>/dev/null
+
+      echo "SBP 5.2.3.6 / 5.2.2: fixing vhostmd device permissions"
+      # the vhostmd device has exactly 256 blocks; find it via /proc/partitions
+      VHOSTMD_DEVICE=$(grep "   256 " /proc/partitions | awk '{print $4}')
+      if [ -n "$VHOSTMD_DEVICE" ]; then
+        chmod o+r /dev/"$VHOSTMD_DEVICE"
+      fi
+
+runcmd:
+  - echo "SBP 5.2.3.1: Disabling irqbalance"
+  - systemctl disable --now irqbalance
+
+  - echo "SBP 5.2.3.2: Activating and configuring saptune"
+  - saptune solution apply HANA
+  - saptune note apply 2684254
+
+  - echo "SBP 5.2.1: Customizing the Linux kernel parameters of the guest"
+  - |
+    for p in intremap=no_x2apic_optout intel_idle.max_cstate=0 processor.max_cstate=0 numa_balancing=disable mitigations=auto skew_tick=1; do
+      key="${p%%=*}"
+      if ! grep -qE "GRUB_CMDLINE_LINUX_DEFAULT=\"[^\"]*(^|[[:space:]])${key}(=|[[:space:]]|\")" /etc/default/grub; then
+        sed -i -E "s/^(GRUB_CMDLINE_LINUX_DEFAULT=\")([^\"]*)\"/\1\2 ${p}\"/" /etc/default/grub
+      fi
+    done
+    update-bootloader
+
+  - echo "Enabling boot.local and applying its settings once now (so this first boot benefits too, ahead of the reboot below)"
+  - systemctl enable boot-local.service 2>/dev/null || true
+  - chmod +x /etc/init.d/boot.local
+  - /etc/init.d/boot.local
+
+# 5.2.1's kernel boot parameters only take effect after a reboot. Comment
+# this out if you'd rather trigger the reboot yourself.
+power_state:
+  mode: reboot
+  message: "Rebooting to apply SAP HANA on KVM guest kernel boot parameters (SBP section 5.2.1)"
+  condition: true
