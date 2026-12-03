@@ -1580,7 +1580,8 @@ guest_os_checks() {
     fi
 
     # SBP 5.2.3.3: cpuidle-haltpoll
-    if lsmod | grep -q '^cpuidle_haltpoll'; then
+    # test the sysfs entry, not lsmod | grep -q: under pipefail grep -q exiting early can SIGPIPE lsmod
+    if [[ -d /sys/module/cpuidle_haltpoll ]]; then
         local poll grow
         poll="$(cat /sys/module/haltpoll/parameters/guest_halt_poll_ns 2>/dev/null)"
         grow="$(cat /sys/module/haltpoll/parameters/guest_halt_poll_grow_start 2>/dev/null)"
