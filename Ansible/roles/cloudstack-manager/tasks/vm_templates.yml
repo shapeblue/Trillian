@@ -9,6 +9,8 @@
 #   details:   optional list of template details, each with name and value
 # The BUILTIN templates (cloud.vm_template rows) are not changed. A template with the same name is not registered again.
 # The template is registered in the first zone of the environment.
+# It is owned by the system account in the ROOT domain and is public, so it is not
+# listed as "self" for the admin account and is not removed by the marvin test clean-up.
 
 - name: Wait for the management server API before registering templates
   shell: "curl http://127.0.0.1:8080/client/api --connect-timeout 5"
@@ -21,19 +23,20 @@
   shell: |
     set -o pipefail
     TEMPLATE_NAME='{{ item.name }}'
-    EXISTING_ID=$(cloudmonkey listTemplates templatefilter=self listall=true name="$TEMPLATE_NAME" | jq -r '.template[0].id // empty')
+    EXISTING_ID=$(cloudmonkey listTemplates templatefilter=all listall=true name="$TEMPLATE_NAME" | jq -r '.template[0].id // empty')
     if [ -n "$EXISTING_ID" ]; then
       echo "$EXISTING_ID"
       exit 0
     fi
     OSTYPE_ID=$(cloudmonkey listOsTypes listall=true | jq -r --arg n '{{ item.guestos }}' '.ostype[] | select(.description == $n) | .id' | head -1)
     ZONE_ID=$(cloudmonkey listZones listall=true | jq -r '.zone[0].id // empty')
-    if [ -z "$OSTYPE_ID" ] || [ -z "$ZONE_ID" ]; then
-      echo "guest OS '{{ item.guestos }}' or zone not found for $TEMPLATE_NAME" >&2
+    ROOT_DOMAIN_ID=$(cloudmonkey listDomains name=ROOT | jq -r '.domain[0].id // empty')
+    if [ -z "$OSTYPE_ID" ] || [ -z "$ZONE_ID" ] || [ -z "$ROOT_DOMAIN_ID" ]; then
+      echo "guest OS '{{ item.guestos }}', zone or ROOT domain not found for $TEMPLATE_NAME" >&2
       exit 1
     fi
     DETAILS=({% for d in item.details | default([]) %}{{ ('details[0].%s=%s' % (d.name, d.value)) | quote }} {% endfor %})
-    REGISTERED=$(cloudmonkey registerTemplate name="$TEMPLATE_NAME" displaytext="$TEMPLATE_NAME" url={{ item.url | quote }} format={{ item.format | quote }} hypervisor=KVM ostypeid="$OSTYPE_ID" zoneid="$ZONE_ID" ispublic=true isfeatured=true requireshvm=true passwordenabled=false {% if item.checksum | default('') %}checksum={{ item.checksum | quote }} {% endif %}"${DETAILS[@]}") || { echo "$REGISTERED" >&2; exit 1; }
+    REGISTERED=$(cloudmonkey registerTemplate name="$TEMPLATE_NAME" displaytext="$TEMPLATE_NAME" url={{ item.url | quote }} format={{ item.format | quote }} hypervisor=KVM ostypeid="$OSTYPE_ID" zoneid="$ZONE_ID" ispublic=true isfeatured=true requireshvm=true passwordenabled=false account=system domainid="$ROOT_DOMAIN_ID" {% if item.checksum | default('') %}checksum={{ item.checksum | quote }} {% endif %}"${DETAILS[@]}") || { echo "$REGISTERED" >&2; exit 1; }
     TEMPLATE_ID=$(echo "$REGISTERED" | jq -r '.template[0].id // empty')
     if [ -z "$TEMPLATE_ID" ]; then
       echo "template $TEMPLATE_NAME is not registered" >&2
@@ -48,7 +51,7 @@
   register: vm_template_result
 
 - name: Wait until the registered templates are ready
-  shell: "cloudmonkey listTemplates templatefilter=self listall=true id={{ item.stdout }} | jq -r '.template[0].isready // false'"
+  shell: "cloudmonkey listTemplates templatefilter=all listall=true id={{ item.stdout }} | jq -r '.template[0].isready // false'"
   args:
     executable: /bin/bash
   register: vm_template_ready
