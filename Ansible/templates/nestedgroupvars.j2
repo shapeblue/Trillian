@@ -182,9 +182,9 @@ env_zone_systemplate_str:
 {% if env_zone_systemplate is undefined %}{% set env_zone_systemplate = "na" %}{% endif %}
 env_zone_systemplate: "{{ env_zone_systemplate }}"
 
-# Built-in template set (name of a builtin_templates entry in groupvars/all), na = keep the built-in templates from groupvars/all
-{% if env_builtin_template is undefined %}{% set env_builtin_template = "na" %}{% endif %}
-env_builtin_template: "{{ env_builtin_template }}"
+# VM template set (name of a vm_templates entry in groupvars/all) to register as new templates, na = none
+{% if env_vm_template is undefined %}{% set env_vm_template = "na" %}{% endif %}
+env_vm_template: "{{ env_vm_template }}"
 
 # ISO attached to the management server VMs and to the hypervisor VMs (name of a registered ISO, empty = none)
 env_mgmt_iso: "{{ env_mgmt_iso | default( def_env_mgmt_iso | default('') ) }}"

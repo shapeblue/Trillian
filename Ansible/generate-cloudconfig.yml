@@ -93,7 +93,7 @@
 #   env_xs_password: XenServer host password (overrides xs_password)
 #   env_vc_password: vCenter password (overrides vmware_vcsa_pass)
 #   env_esxi_password: ESXi host password (overrides vmware_esxi_password)
-#   env_builtin_template: name of a builtin_templates set in groupvars/all, overrides the built-in templates (default: as in groupvars/all)
+#   env_vm_template: name of a vm_templates set in groupvars/all, registers new templates (default: na, none)
 #   baseurl_cloudstack: URL for CloudStack build repository
 #   env_db_name: environments database name
 #   env_db_ip: environments database IP address
@@ -244,9 +244,9 @@
       fail: msg="vmware_ver {{ vmware_ver }} is not recognised"
       when: vmware_ver not in def_vmware_templates
 
-    - name: Check that env_builtin_template is defined in builtin_templates
-      fail: msg="env_builtin_template {{ env_builtin_template }} is not defined in builtin_templates (groupvars/all)"
-      when: (env_builtin_template is defined) and (env_builtin_template != "na") and (env_builtin_template not in (builtin_templates | default({})))
+    - name: Check that env_vm_template is defined in vm_templates
+      fail: msg="env_vm_template {{ env_vm_template }} is not defined in vm_templates (groupvars/all)"
+      when: (env_vm_template is defined) and (env_vm_template != "na") and (env_vm_template not in (vm_templates | default({})))
 
 # messy but necessary check.
 

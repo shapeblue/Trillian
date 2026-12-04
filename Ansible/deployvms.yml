@@ -399,14 +399,16 @@
   tags:
     - waitfortemplate
 
-## Link the user data of the built-in templates in env_builtin_template (cloudmonkey, see builtin_template_userdata.yml)
-## Runs after the zone is configured, so the built-in template is attached to the zone and image store
+## Register the templates of env_vm_template as new templates, then link their user data (cloudmonkey, see vm_templates.yml and vm_template_userdata.yml)
+## Runs after the zone is configured, so the templates are registered in the zone and image store
 
 - hosts: primary_cs_manager
   gather_facts: no
   tasks:
-    - include_tasks: ./roles/cloudstack-manager/tasks/builtin_template_userdata.yml
-      when: (env_builtin_template | default('na') != 'na') and (additional_zone|bool == False) and (additional_pod|bool == False)
+    - include_tasks: ./roles/cloudstack-manager/tasks/vm_templates.yml
+      when: (env_vm_template | default('na') != 'na') and (additional_zone|bool == False) and (additional_pod|bool == False)
+    - include_tasks: ./roles/cloudstack-manager/tasks/vm_template_userdata.yml
+      when: (env_vm_template | default('na') != 'na') and (additional_zone|bool == False) and (additional_pod|bool == False)
 
 - hosts: localhost
   connection: local
