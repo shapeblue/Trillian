@@ -1,6 +1,6 @@
 ---
 
-# Link the user data of the built-in templates in env_builtin_template to their templates.
+# Link the user data of the templates in env_vm_template to their templates.
 # A row of the set can have "userdata" (cloud-init content, base64 encoded) and optionally "userdata_policy"
 # (ALLOWOVERRIDE, APPEND or DENYOVERRIDE, default ALLOWOVERRIDE).
 # cloudmonkey on the primary management server registers the user data (registerUserData, which takes the
@@ -15,12 +15,16 @@
   retries: 48
   changed_when: false
 
-- name: Register the user data of the built-in templates in env_builtin_template
+- name: Register the user data of the templates in env_vm_template
   shell: |
     set -o pipefail
-    USERDATA_NAME='{{ env_name_clean }}-{{ env_builtin_template }}-{{ item.id }}-{{ item.userdata | hash('sha256') | truncate(12, True, '') }}'
+    USERDATA_NAME='{{ env_name_clean }}-{{ env_vm_template }}-{{ item.name | replace(' ', '_') }}-{{ item.userdata | hash('sha256') | truncate(12, True, '') }}'
     USERDATA_VALUE='{{ item.userdata }}'
     USERDATA_ID=$(cloudmonkey listUserData listall=true name="$USERDATA_NAME" | jq -r '.userdata[0].id // empty')
+    if [ -z "$USERDATA_ID" ]; then
+      # the same content may already be registered under another name (CloudStack rejects duplicate content)
+      USERDATA_ID=$(cloudmonkey listUserData listall=true | jq -r --arg c "$USERDATA_VALUE" '.userdata[] | select(.userdata == $c) | .id' | head -1)
+    fi
     if [ -z "$USERDATA_ID" ]; then
       REGISTERED=$(cloudmonkey registerUserData name="$USERDATA_NAME" userdata="$USERDATA_VALUE") || { echo "$REGISTERED" >&2; exit 1; }
       USERDATA_ID=$(cloudmonkey listUserData listall=true name="$USERDATA_NAME" | jq -r '.userdata[0].id // empty')
@@ -32,12 +36,12 @@
     echo "$USERDATA_ID"
   args:
     executable: /bin/bash
-  loop: "{{ (builtin_templates | default({})).get(env_builtin_template | default('na'), []) | selectattr('userdata', 'defined') | list }}"
+  loop: "{{ (vm_templates | default({})).get(env_vm_template | default('na'), []) | selectattr('userdata', 'defined') | list }}"
   loop_control:
-    label: "{{ item.id }}"
+    label: "{{ item.name }}"
   register: userdata_result
 
-- name: Link the user data to the built-in templates in env_builtin_template
+- name: Link the user data to the templates in env_vm_template
   shell: |
     set -o pipefail
     TEMPLATE_NAME='{{ item.item.name }}'
@@ -59,4 +63,4 @@
     executable: /bin/bash
   loop: "{{ userdata_result.results }}"
   loop_control:
-    label: "{{ item.item.id }}"
+    label: "{{ item.item.name }}"
