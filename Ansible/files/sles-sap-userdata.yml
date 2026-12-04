@@ -153,7 +153,6 @@ runcmd:
     update-bootloader
 
   - echo "Enabling boot.local and applying its settings once now (so this first boot benefits too, ahead of the reboot below)"
-  - systemctl enable boot-local.service 2>/dev/null || true
   - systemctl daemon-reload && systemctl enable sbp-boot-local.service
   - chmod +x /etc/init.d/boot.local
   - /etc/init.d/boot.local
