@@ -119,7 +119,8 @@
   tags:
     - kvm
 
-# Guest CPU settings for the SAP HANA guests (SBP 4.2): host-passthrough with the rdtscp, invtsc and x2apic features.
+# Guest CPU settings for the SAP HANA guests (SBP 4.2): host-passthrough with the rdtscp and x2apic features.
+# invtsc is not set here: it blocked live migration between hosts with different CPUs.
 # The agent reads these from agent.properties; the feature list is space-separated.
 - name: Set the guest CPU mode and features in agent.properties (SBP 4.2)
   lineinfile:
@@ -128,7 +129,7 @@
     line: "{{ item.key }}={{ item.value }}"
   loop:
     - { key: "guest.cpu.mode", value: "host-passthrough" }
-    - { key: "guest.cpu.features", value: "rdtscp invtsc x2apic" }
+    - { key: "guest.cpu.features", value: "rdtscp x2apic" }
   register: agent_guest_cpu
   tags:
     - kvm
