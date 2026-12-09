@@ -251,6 +251,22 @@
 - include_tasks: ./fix_tests.yml
   when: fixtests
 
+# hugepages on KVM hosts (kvm_sbp_tuning) use 1 GB pages, and QEMU refuses a VM whose memory is smaller than the page size
+- name: Set the minimum memory of the small service offering in test_deploy_vm_extra_config_data.py
+  shell:
+    cmd: |
+      F=/marvin/tests/smoke/test_deploy_vm_extra_config_data.py
+      L='        cls.services["service_offerings"]["small"]["memory"] = 1024'
+      grep -qF "$L" "$F" || sed -i '/cls._cleanup.append(cls.account)/a\'"$L" "$F"
+      grep -qF "$L" "$F"
+    executable: /bin/bash
+  changed_when: false
+  when: kvm_sbp_tuning | default(false) | bool
+  tags:
+    - marvin
+    - marvin_cfg
+    - marvin_fix_tests
+
 - name: get ipmisim packages location
   shell: pip show ipmisim | awk '/^Location:/{print $2}'
   register:
