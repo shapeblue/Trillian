@@ -49,6 +49,19 @@
   tags:
     - kvm
 
+# sshpass lets cloudstack-setup-sles-sap.sh run guest-os checks with the VM password from SSH_PASSWORD
+- name: Install sshpass on the KVM host (for cloudstack-setup-sles-sap.sh)
+  shell: |
+    rpm -q sshpass >/dev/null 2>&1 && exit 0
+    zypper install -y sshpass >/dev/null 2>&1 && exit 0
+    cd /tmp && wget -q "{{ sshpass_rpm_url }}" -O sshpass.rpm && zypper --non-interactive --no-gpg-checks install -y ./sshpass.rpm
+  args:
+    executable: /bin/bash
+  vars:
+    sshpass_rpm_url: https://download.opensuse.org/distribution/leap/15.6/repo/oss/x86_64/sshpass-1.10-bp156.1.5.x86_64.rpm
+  tags:
+    - kvm
+
 - name: Install and start vhostmd (SBP 3.4.1)
   shell: "zypper install -y vhostmd"
   ignore_errors: yes
