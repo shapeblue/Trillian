@@ -267,6 +267,21 @@
     - marvin_cfg
     - marvin_fix_tests
 
+# The SAP HANA template sets numatune, memorybacking, clock and timer as extra VM config; CloudStack rejects keys not on this list
+- name: Allow the SAP HANA extra VM config keys on KVM (global settings on the management server)
+  shell: >-
+    sshpass -p '{{ hostvars[groups['primary_cs_manager'][0]]['ansible_ssh_pass'] }}' ssh -o StrictHostKeyChecking=no
+    root@{{ hostvars[groups['primary_cs_manager'][0]]['ansible_ssh_host'] }}
+    "cmk update configuration name=enable.additional.vm.configuration value=true &&
+    cmk update configuration name=allow.additional.vm.configuration.list.kvm value={{ kvm_additional_vm_config_keys }}"
+  vars:
+    kvm_additional_vm_config_keys: "memoryBacking,hugepages,page,nosharepages,numatune,memnode,memory,cpu,devices,disk,driver,source,target,readonly,memorybacking,clock,timer"
+  changed_when: true
+  when: kvm_sbp_tuning | default(false) | bool
+  tags:
+    - marvin
+    - marvin_cfg
+
 - name: get ipmisim packages location
   shell: pip show ipmisim | awk '/^Location:/{print $2}'
   register:

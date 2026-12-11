@@ -152,6 +152,24 @@ SSH_CONTROL_PATH="/tmp/.cs-setup-ctl-$$"
 SSH_OPTS=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
           -o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=${SSH_CONTROL_PATH}")
 
+# Optional: set SSH_PASSWORD in the environment to log in with a password without a prompt
+# (needs sshpass). The password is passed with sshpass -e, so it is not on the command line.
+ssh_run() {
+    if [[ -n "${SSH_PASSWORD:-}" ]]; then
+        SSHPASS="$SSH_PASSWORD" sshpass -e ssh "$@"
+    else
+        ssh "$@"
+    fi
+}
+
+scp_run() {
+    if [[ -n "${SSH_PASSWORD:-}" ]]; then
+        SSHPASS="$SSH_PASSWORD" sshpass -e scp "$@"
+    else
+        scp "$@"
+    fi
+}
+
 close_remote_control() {
     ssh -o "ControlPath=${SSH_CONTROL_PATH}" -O exit "$1" >/dev/null 2>&1
     rm -f "${SSH_CONTROL_PATH}" 2>/dev/null
@@ -165,21 +183,21 @@ run_remote() {
     local remote_path="/tmp/cloudstack-setup.$$.sh"
 
     log_info "Connecting to ${host} port ${port} (you may be prompted for a password)..."
-    if ! ssh "${SSH_OPTS[@]}" -p "$port" "$host" true; then
+    if ! ssh_run "${SSH_OPTS[@]}" -p "$port" "$host" true; then
         echo "Could not establish SSH connection to ${host}:${port} (check credentials/key-based auth, connectivity, and that the user has root privileges)." >&2
         close_remote_control "$host"
         exit 1
     fi
 
     log_info "Copying script to ${host}:${remote_path}"
-    if ! scp -q -P "$port" "${SSH_OPTS[@]}" "$0" "${host}:${remote_path}"; then
+    if ! scp_run -q -P "$port" "${SSH_OPTS[@]}" "$0" "${host}:${remote_path}"; then
         echo "Failed to copy script to ${host}" >&2
         close_remote_control "$host"
         exit 1
     fi
 
     log_info "Running '${remote_args}' on ${host}"
-    ssh "${SSH_OPTS[@]}" -p "$port" -t "$host" \
+    ssh_run "${SSH_OPTS[@]}" -p "$port" -t "$host" \
         "chmod +x '${remote_path}' && '${remote_path}' ${remote_args} local; rc=\$?; rm -f '${remote_path}'; exit \$rc"
     local rc=$?
     close_remote_control "$host"
