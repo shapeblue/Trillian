@@ -283,6 +283,14 @@
       vars:
         project_tag: Configuring_Zone
 
+## Set the SystemVM template details before the zone is configured (the template row is seeded by the DB schema)
+
+- hosts: primary_cs_manager
+  gather_facts: no
+  tasks:
+    - include_tasks: ./roles/cloudstack-manager/tasks/systemvm_template_details.yml
+      when: (additional_zone|bool == False) and (additional_pod|bool == False)
+
 ## Configure Zone on Mgmt Server
 
 - hosts: primary_cs_manager

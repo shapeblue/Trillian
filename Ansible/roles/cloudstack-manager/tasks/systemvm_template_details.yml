@@ -1,0 +1,19 @@
+---
+
+# Set extraconfig-memorybacking (SAP HANA hugepages) on the SystemVM template (vm_template id 3, used by CKS nodes).
+# The API cannot set template details, so the row is inserted into cloud.vm_template_details with SQL,
+# through acs_mysql_update (same as the global settings tasks).
+# Runs only when kvm_sbp_tuning is set. The row is inserted only if it is missing.
+# CHAR(34) is used for the double quotes in the XML so the statement needs no double quotes.
+
+- name: determine the database host for the template details
+  set_fact:
+    template_details_db_host: "{{ '127.0.0.1' if (groups['mysql_hosts'] | default([]) | length == 0) else hostvars[groups['mysql_master_host'][0]]['ansible_ssh_host'] }}"
+
+- name: set extraconfig-memorybacking on the SystemVM template
+  acs_mysql_update: DBHOST="{{ template_details_db_host }}" DBUSER="cloud" DBPASS={{ mysql_cloud_password }} MYSQL_STATEMENT="INSERT INTO cloud.vm_template_details (template_id, name, value, display) SELECT id, 'extraconfig-memorybacking', CONCAT('<memoryBacking><hugepages><page size=', CHAR(34), '1048576', CHAR(34), ' unit=', CHAR(34), 'KiB', CHAR(34), '/></hugepages><nosharepages/></memoryBacking>'), 1 FROM cloud.vm_template WHERE name = 'SystemVM Template (KVM)' AND hypervisor_type = 'KVM' AND removed IS NULL AND NOT EXISTS (SELECT 1 FROM cloud.vm_template_details d JOIN cloud.vm_template t ON t.id = d.template_id WHERE t.name = 'SystemVM Template (KVM)' AND d.name = 'extraconfig-memorybacking');"
+  no_log: true
+  when: kvm_sbp_tuning | default(false) | bool
+  tags:
+    - cloudstack_manager
+    - marvin_cfg
