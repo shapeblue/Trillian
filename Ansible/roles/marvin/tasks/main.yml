@@ -33,6 +33,9 @@
 - name: sync time with mgmt server
   shell: date --set=`sshpass -p '{{ hostvars[groups['primary_cs_manager'][0]]['ansible_ssh_pass'] }}' ssh -o StrictHostKeyChecking=no root@{{ hostvars[groups['primary_cs_manager'][0]]['ansible_ssh_host'] }} 'date --iso-8601=seconds'`
 
+- name: step chrony clock to match NTP sources
+  shell: chronyc makestep
+
 - include_tasks: ./install_marvin_prereqs.yml
 
 - include_tasks: ./setup_iscsi_target.yml
