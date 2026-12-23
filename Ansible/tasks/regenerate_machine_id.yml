@@ -1,0 +1,47 @@
+---
+# Servers are cloned from the same template, so they share /etc/machine-id.
+# Back it up and generate a random one with systemd-machine-id-setup (only once per host).
+- name: Check if machine-id has been regenerated already
+  stat:
+    path: /etc/machine-id.orig
+  register: machine_id_backup
+
+- name: Get old machine-id
+  command: cat /etc/machine-id
+  register: old_machine_id
+  changed_when: false
+  when: not machine_id_backup.stat.exists
+
+- name: Backup /etc/machine-id
+  copy:
+    src: /etc/machine-id
+    dest: /etc/machine-id.orig
+    remote_src: true
+  when: not machine_id_backup.stat.exists
+
+- name: Remove /etc/machine-id
+  file:
+    path: /etc/machine-id
+    state: absent
+  when: not machine_id_backup.stat.exists
+
+- name: Generate a new machine-id
+  command: systemd-machine-id-setup
+  when: not machine_id_backup.stat.exists
+
+- name: Get new machine-id
+  command: cat /etc/machine-id
+  register: new_machine_id
+  changed_when: false
+
+- name: Keep /var/lib/dbus/machine-id in sync if it is not a symlink
+  copy:
+    src: /etc/machine-id
+    dest: /var/lib/dbus/machine-id
+    remote_src: true
+  when: not machine_id_backup.stat.exists
+  ignore_errors: true
+
+- name: Print old and new machine-id
+  debug:
+    msg: "{{ inventory_hostname }}: old machine-id {{ old_machine_id.stdout | default('(already regenerated, see /etc/machine-id.orig)') }}, new machine-id {{ new_machine_id.stdout }}"

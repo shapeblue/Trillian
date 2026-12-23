@@ -42,6 +42,8 @@
       ansible_distribution: "SUSE"
   when: ansible_distribution == 'Ubuntu' and result is succeeded
 
+- include_tasks: ../../../tasks/regenerate_machine_id.yml
+
 - include_tasks: ./centos.yml
   when: ( ansible_distribution == 'CentOS' or ansible_distribution == 'Red Hat Enterprise Linux' ) and ( ansible_distribution_major_version|int < 8 )
 
